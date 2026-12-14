@@ -8,9 +8,12 @@ namespace AloCsvEditor;
 
 public sealed class MainForm : Form
 {
-    // 虚拟域名：把输出目录下的 wwwroot 文件夹映射为 https 站点，
+    // 虚拟域名：把内嵌的 wwwroot 映射为 https 站点，
     // 解决 file:// 下 ES Module 被浏览器 CORS 拦截的问题。
-    private const string AppHost = "alocsv.local";
+    // 注意别用 .local 后缀：Chromium 对 .local 走 mDNS 解析（RFC 6762），
+    // 解析不到会干等约 2 秒，导致 HTML 加载完到子资源请求之间白屏 2 秒（实测 2011ms）。
+    // .test 是 RFC 6761 保留域名，永不解析，实测子资源 32ms 即发出。
+    private const string AppHost = "alocsv.test";
 
     private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
     private readonly Bridge _bridge;
@@ -36,6 +39,12 @@ public sealed class MainForm : Form
     private readonly SettingsService _settings = new();
     private readonly System.Windows.Forms.Timer _boundsTimer = new() { Interval = 800 };
 
+    // 启动遮罩（B）：窗口约 0.26s 就显示，而 WebView2 首屏要 ~2.2s，
+    // 这段时间原本是一个"死白窗口"；用 GDI+ 自绘的等待页盖住它。
+    private readonly SplashOverlay _splash;
+    // 看门狗：JS 若因异常没发 ready，到点也撤掉遮罩（宁可露出界面，不能永远停在加载页）。
+    private readonly System.Windows.Forms.Timer _splashWatchdog = new() { Interval = 8000 };
+
     public MainForm(string[] startupArgs)
     {
         _startupArgs = startupArgs;
@@ -49,7 +58,19 @@ public sealed class MainForm : Form
         ApplyWindowBounds();
         _bridge = new Bridge(_webView);
         RegisterBridgeHandlers();
+
+        // 遮罩配色跟随已保存的主题，避免"亮色界面配暗色启动页"的跳变。
+        bool dark = _settings.Get("theme", "dark") == "dark";
+        _splash = new SplashOverlay(dark);
+        // WebView2 自身底色也设成同一色：遮罩撤掉的瞬间不会有白底闪一下。
+        _webView.DefaultBackgroundColor = _splash.BackgroundColor;
+
         Controls.Add(_webView);
+        Controls.Add(_splash);
+        _splash.BringToFront();
+        _splash.StartSpin();
+        _splashWatchdog.Tick += (_, _) => HideSplash();
+
         Load += OnLoad;
 
         // 窗口位置/大小记忆：拖完/挪完落盘（#5）。
@@ -78,7 +99,13 @@ public sealed class MainForm : Form
         _bridge.On("saveAs", root => SaveFromJs(root, saveAs: true));
         _bridge.On("reloadWithEncoding", ReloadWithEncoding);
         _bridge.On("fileOpenedAck", OnFileOpenedAck);
-        _bridge.On("ready", _ => SendSettings());
+        // 页面首屏渲染完成（JS 在 init 末尾发 ready）：此刻才撤掉启动遮罩，
+        // 保证"遮罩消失"与"内容出现"是同一瞬间，中间不露出空白。
+        _bridge.On("ready", _ =>
+        {
+            HideSplash();
+            SendSettings();
+        });
         _bridge.On("saveSettings", MergeSettings);
         _bridge.On("winDrag", _ =>
         {
@@ -136,10 +163,13 @@ public sealed class MainForm : Form
 
             core.NavigationCompleted += OnNavigationCompleted;
             core.Navigate($"https://{AppHost}/index.html");
+            // 页面导航已发起：开看门狗兜底（正常路径由 JS 的 ready 提前撤掉遮罩）。
+            _splashWatchdog.Start();
         }
         catch (Exception ex)
         {
             // 初始化失败直接显示在标题栏 + 弹框（发布版在别的电脑上跑，看得懂）。
+            HideSplash(); // 先撤遮罩，否则错误提示被挡在下面
             _baseTitle = "AloCsvEditor — 初始化失败：" + ex.Message;
             UpdateTitle();
             MessageBox.Show(this, "启动失败：" + ex.Message, "AloCsvEditor",
@@ -202,6 +232,7 @@ public sealed class MainForm : Form
     {
         if (!e.IsSuccess)
         {
+            HideSplash(); // 页面加载失败：撤遮罩，让错误状态可见（否则一直停在加载页）
             _baseTitle = "AloCsvEditor — 页面加载失败：" + e.WebErrorStatus;
             UpdateTitle();
             return;
@@ -430,8 +461,24 @@ public sealed class MainForm : Form
         {
             CreateParams cp = base.CreateParams;
             cp.ClassStyle |= 0x20000; // CS_DROPSHADOW：无边框阴影
+            // WS_MINIMIZEBOX：FormBorderStyle.None 不会自带这一位。缺了它，窗口在系统眼里
+            // "不可最小化"，任务栏点图标只能激活、无法切换最小化（本次 #1）。
+            // 无边框窗口不画标题栏，补这位只是恢复系统行为，视觉上零变化。
+            // 注：样式在位图层面要等 WinForms 首次同步后才生效（实测 ~1s 内可读到），
+            // 所以外部脚本启动瞬间读取可能仍为 0，这不是没设上。
+            cp.Style |= 0x00020000;
             return cp;
         }
+    }
+
+    // 撤掉启动遮罩。幂等；同时停掉转圈定时器（隐藏后继续 Invalidate 纯属白烧 CPU）。
+    private void HideSplash()
+    {
+        _splashWatchdog.Stop();
+        if (!_splash.Visible)
+            return;
+        _splash.StopSpin();
+        _splash.Visible = false;
     }
 
     // 窗体缩放（#3）：Form 层 WM_NCHITTEST 是死代码——WebView2 子 HWND 吞掉全部 hit-test，
