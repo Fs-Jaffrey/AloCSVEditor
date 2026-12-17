@@ -309,7 +309,7 @@ public sealed class MainForm : Form
     {
         using OpenFileDialog dlg = new()
         {
-            Filter = "表格文本文件 (*.csv;*.tsv;*.txt)|*.csv;*.tsv;*.txt|所有文件 (*.*)|*.*",
+            Filter = "表格文本文件 (*.csv;*.tsv;*.txt;*.xls)|*.csv;*.tsv;*.txt;*.xls|所有文件 (*.*)|*.*",
             Title = "打开 CSV 文件",
         };
         if (dlg.ShowDialog(this) == DialogResult.OK)

@@ -68,7 +68,8 @@ grid.hooks.onInsertRow = (below = true) => doInsertRows(below);
 grid.hooks.onInsertCol = (right = true) => doInsertCols(right);
 // Delete 语义（#4）：整行选中删行，整列选中删列（筛选拦截/撤销走现有函数）；
 // 全选或普通区域只清内容（不清结构，防误触清表）。
-grid.hooks.onDeleteKey = () => {
+// 工具栏「删除」按钮与 Del 键共用这一份逻辑，避免两处语义漂移。
+function deleteSmart() {
   if (grid.blockEdit(toast)) return; // 冻结（只读）
   const range = grid.normSel();
   if (!range) return;
@@ -77,7 +78,8 @@ grid.hooks.onDeleteKey = () => {
   if (!allRows && range.c1 === 0 && range.c2 === grid.nCols - 1) doDeleteRows();
   else if (!allCols && range.r1 === 0 && range.r2 === grid.rows.length - 1) doDeleteCols();
   else grid.clearSelection();
-};
+}
+grid.hooks.onDeleteKey = deleteSmart;
 
 // 任一数据修改后：入撤销栈 + 标脏 + 刷新统计。change 为 null 表示无实质修改（只刷新）。
 function commitChange(change) {
@@ -94,8 +96,13 @@ function commitChange(change) {
 }
 
 // 脏标记由撤销栈版本派生：指针回到保存点即干净（分支安全，见 commands.js）。
+// 同时同步工具栏撤销/重做按钮的可用态（无历史时禁用）。
 function refreshDirty() {
   setDirty(undoStack.isDirty());
+  const undoBtn = $('btn-undo');
+  const redoBtn = $('btn-redo');
+  if (undoBtn) undoBtn.disabled = !undoStack.canUndo;
+  if (redoBtn) redoBtn.disabled = !undoStack.canRedo;
 }
 
 function refreshStats() {
@@ -801,6 +808,7 @@ bridge.on('fileOpened', (msg) => {
   undoStack.clear();
   undoStack.markSaved();
   setDirty(false);
+  refreshDirty(); // 新上下文：撤销/重做按钮回到禁用态
   buildSelects(msg.supportedEncodings ?? [], msg.supportedDelimiters ?? []);
   // 解析并渲染（M5）；解析失败则清空网格并提示（解析器本身是容错的，这里是兜底）。
   try {
@@ -986,6 +994,21 @@ $('btn-saveas').addEventListener('click', () => {
   if (p) bridge.post('saveAs', p);
 });
 
+// 撤销/重做/删除按钮：动作与键盘快捷键完全一致，点完把焦点还给网格，
+// 这样接着按方向键/Delete/Ctrl+Z 仍然作用在表格上。
+$('btn-undo').addEventListener('click', () => {
+  undoOnce();
+  grid.scroller.focus({ preventScroll: true });
+});
+$('btn-redo').addEventListener('click', () => {
+  redoOnce();
+  grid.scroller.focus({ preventScroll: true });
+});
+$('btn-delete').addEventListener('click', () => {
+  deleteSmart();
+  grid.scroller.focus({ preventScroll: true });
+});
+
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
@@ -1028,6 +1051,7 @@ function newDocument() {
   undoStack.clear();
   undoStack.markSaved();
   setDirty(false);
+  refreshDirty(); // 新上下文：撤销/重做按钮回到禁用态
   if (serverEncodings.length > 0 && serverDelimiters.length > 0) {
     buildSelects(serverEncodings, serverDelimiters);
   }

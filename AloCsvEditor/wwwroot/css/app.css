@@ -113,6 +113,22 @@ body.maxed::after {
   filter: brightness(0.92);
 }
 
+/* 撤销/重做按钮：无历史时禁用，视觉上弱化且不再响应 hover/active。 */
+#toolbar button:disabled {
+  color: var(--fg-dim);
+  opacity: 0.45;
+  cursor: default;
+}
+
+#toolbar button:disabled:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+#toolbar button:disabled:active {
+  filter: none;
+}
+
 #toolbar button svg {
   width: 15px;
   height: 15px;
