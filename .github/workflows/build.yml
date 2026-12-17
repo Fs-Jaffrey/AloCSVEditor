@@ -1,0 +1,75 @@
+name: Build AloCsvEditor (win-x64)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Show .NET SDK info
+        run: dotnet --info
+
+      # PublishProfile=win-x64 来自 AloCsvEditor/Properties/PublishProfiles/win-x64.pubxml：
+      # Release / self-contained / single-file，产物在仓库根目录 publish\AloCsvEditor.exe。
+      - name: Publish (win-x64 single file)
+        run: dotnet publish AloCsvEditor/AloCsvEditor.csproj -p:PublishProfile=win-x64
+
+      - name: Verify output
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'publish/AloCsvEditor.exe')) {
+            throw 'publish/AloCsvEditor.exe was not produced.'
+          }
+          Get-Item 'publish/AloCsvEditor.exe' | Select-Object FullName, Length, LastWriteTime
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AloCsvEditor-win-x64
+          path: publish/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    # 打 v* 标签时，把同一个产物直接挂到 GitHub Release，另一台电脑无需登录 Actions 即可下载。
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: AloCsvEditor-win-x64
+          path: publish
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          asset="publish/AloCsvEditor.exe"
+          test -f "$asset" || { echo "Missing $asset"; exit 1; }
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$asset" --clobber
+          else
+            gh release create "$tag" "$asset" --title "$tag" --generate-notes
+          fi
